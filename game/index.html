@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>废土小世界 Wasteland Mini World</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}body{background:#1a1512;color:#f3e5c8;font-family:system-ui,sans-serif;overflow:hidden}
+#wrap{position:fixed;inset:0;display:flex;flex-direction:column}
+#hud{padding:8px 10px;background:#2a211a;display:flex;gap:12px;flex-wrap:wrap;font-size:14px;align-items:center}
+#quest{color:#ffd76a;font-weight:700}
+canvas#game{flex:1;width:100%;display:block;background:#3a3226;touch-action:none}
+#mini{position:absolute;right:10px;top:64px;border:2px solid #ffd76a;border-radius:8px;background:rgba(0,0,0,.5)}
+#msg{position:absolute;left:50%;top:18%;transform:translateX(-50%);background:rgba(0,0,0,.75);padding:12px 18px;border-radius:10px;display:none;max-width:90%;text-align:center;z-index:5}
+#end{position:absolute;inset:0;background:rgba(0,0,0,.88);display:none;align-items:center;justify-content:center;flex-direction:column;gap:14px;z-index:9;text-align:center;padding:20px}
+button{background:#ffd76a;border:0;padding:10px 18px;border-radius:8px;font-size:16px;cursor:pointer}
+#touch{position:absolute;left:16px;bottom:20px;width:156px;height:156px;border-radius:50%;background:rgba(255,255,255,.12);touch-action:none;z-index:4}
+#stick{position:absolute;left:51px;top:51px;width:54px;height:54px;pointer-events:none;border-radius:50%;background:#ffd76a}
+#atk{position:absolute;right:18px;bottom:28px;width:92px;height:92px;font-size:19px;font-weight:700;touch-action:none;user-select:none;-webkit-user-select:none;border-radius:50%;z-index:4}
+#act{position:absolute;right:126px;bottom:28px;width:84px;height:84px;font-size:18px;font-weight:700;touch-action:none;user-select:none;-webkit-user-select:none;border-radius:50%;z-index:4;background:#9be15d}
+#choice{position:absolute;left:50%;bottom:150px;transform:translateX(-50%);display:none;gap:12px;z-index:8}#choice button{font-size:17px;font-weight:700;padding:16px 20px;border-radius:14px}#choice button:last-child{background:#9be15d}
+</style></head><body>
+<div id="wrap">
+<div id="hud"><b>☢ 废土小世界</b><span id="hp"></span><span id="lv"></span><span id="res"></span><span id="time"></span><span id="quest"></span>
+<button id="saveBtn" style="padding:4px 10px;font-size:13px">存档</button><button id="loadBtn" style="padding:4px 10px;font-size:13px">读档</button></div>
+<canvas id="game"></canvas>
+<canvas id="mini" width="140" height="140"></canvas>
+<div id="msg"></div>
+<div id="touch"><div id="stick"></div></div>
+<button id="act">互动</button><button id="atk">攻击</button><div id="choice"><button id="end1">📡 广播求救离开</button><button id="end2">🏡 留下来建设</button></div>
+<div id="end"><h1 id="endTitle"></h1><p id="endText"></p><button onclick="location.reload()">再来一局</button></div>
+</div>
+<script>
+'use strict';
+const cv=document.getElementById('game'),ctx=cv.getContext('2d');
+const mini=document.getElementById('mini'),mctx=mini.getContext('2d');
+function resize(){cv.width=innerWidth;cv.height=innerHeight-46}addEventListener('resize',resize);resize();
+const W=2400,H=2400;let seed=7;const rnd=()=>{seed=(seed*16807)%2147483647;return seed/2147483647};
+const P={x:300,y:300,hp:100,maxhp:100,lv:1,xp:0,food:0,scrap:0,parts:0,speed:3.2};
+let cam={x:0,y:0},keys={},joy={x:0,y:0},dayT=0.35,frame=0,stage=0,puzzle=[],puzzleDone=false,towerFixed=false,over=false;
+const items=[],monsters=[],rocks=[],trees=[],floats=[],partsFx=[];let audioCtx=null;
+for(let i=0;i<70;i++)rocks.push({x:rnd()*W,y:rnd()*H,r:14+rnd()*26});
+for(let i=0;i<90;i++)trees.push({x:rnd()*W,y:rnd()*H,r:10+rnd()*14,dead:rnd()<.6});
+function addItem(type,x,y){items.push({type,x,y,taken:false,bob:rnd()*6})}
+for(let i=0;i<14;i++)addItem('food',200+rnd()*(W-400),200+rnd()*(H-400));
+for(let i=0;i<14;i++)addItem('scrap',200+rnd()*(W-400),200+rnd()*(H-400));
+[[600,500],[1900,600],[700,1900]].forEach(p=>addItem('part',p[0],p[1]));
+for(let i=0;i<16;i++)monsters.push({x:500+rnd()*(W-700),y:500+rnd()*(H-700),hp:30,lv:1+Math.floor(rnd()*3),atkCd:0});
+const tower={x:2050,y:2050},ruin={x:1200,y:1150};
+const switches=[{x:1080,y:1020,n:1,on:false},{x:1320,y:1020,n:2,on:false},{x:1200,y:1300,n:3,on:false}];
+const quests=['任务1/4：跟着金色箭头收集3个信号塔零件⚙️','任务2/4：去中央遗迹（小地图绿点）按1→2→3踩机关','任务3/4：去右下角信号塔（小地图红点）点互动修理','任务4/4：选结局——📡广播求救离开 或 🏡留下来建设'];
+function msg(t,ms=2600){const m=document.getElementById('msg');m.textContent=t;m.style.display='block';clearTimeout(m._t);m._t=setTimeout(()=>m.style.display='none',ms)}
+function beep(f=660){try{audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();const o=audioCtx.createOscillator(),g=audioCtx.createGain();o.frequency.value=f;g.gain.setValueAtTime(.12,audioCtx.currentTime);g.gain.exponentialRampToValueAtTime(.001,audioCtx.currentTime+.18);o.connect(g).connect(audioCtx.destination);o.start();o.stop(audioCtx.currentTime+.2)}catch(e){}}
+function floatText(x,y,t,c='#ffd76a'){floats.push({x,y,t,c,life:70})}
+function burst(x,y,c){for(let i=0;i<14;i++)partsFx.push({x,y,vx:(Math.random()-.5)*4,vy:(Math.random()-.5)*4-1,life:36,c})}
+msg('WASD/摇杆移动，空格/攻击打怪，E/互动。活下去，修好信号塔！',4200);
+addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;
+ if(e.key===' '){e.preventDefault();attack()}
+ if(e.key.toLowerCase()==='e')interact();
+ if(stage===3&&e.key==='1')ending(1);
+ if(stage===3&&e.key==='2')ending(2);});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+document.getElementById('atk').onclick=attack;
+document.getElementById('act').onclick=()=>interact();
+document.getElementById('end1').onclick=()=>ending(1);
+document.getElementById('end2').onclick=()=>ending(2);
+// touch joystick: pointer events, big target, deadzone, proportional speed
+const touch=document.getElementById('touch'),stick=document.getElementById('stick');let tid=null;
+function joyMove(e){const r=touch.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2;
+ let dx=e.clientX-cx,dy=e.clientY-cy;const d=Math.hypot(dx,dy),max=52;
+ if(d>max){dx*=max/d;dy*=max/d}
+ const mag=Math.hypot(dx,dy)/max;
+ if(mag<0.14){joy.x=joy.y=0}else{joy.x=dx/max;joy.y=dy/max}
+ stick.style.left=(51+dx)+'px';stick.style.top=(51+dy)+'px';}
+touch.addEventListener('pointerdown',e=>{tid=e.pointerId;touch.setPointerCapture(tid);joyMove(e);e.preventDefault()});
+touch.addEventListener('pointermove',e=>{if(e.pointerId===tid)joyMove(e)});
+const endTouch=()=>{tid=null;joy.x=joy.y=0;stick.style.left='51px';stick.style.top='51px'};
+touch.addEventListener('pointerup',endTouch);touch.addEventListener('pointercancel',endTouch);
+// buttons: fire on pointerdown for responsiveness, prevent double-fire/mis-tap zoom
+for(const [id,fn] of [['atk',attack],['act',()=>interact()]]){const el=document.getElementById(id);
+ el.addEventListener('pointerdown',e=>{e.preventDefault();fn()});el.onclick=null;}
+function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
+function attack(){if(over)return;let best=null,bd=90;
+ for(const m of monsters){const d=dist(P,m);if(d<bd){bd=d;best=m}}
+ if(!best){msg('附近没有怪',900);return}
+ const dmg=12+P.lv*5;best.hp-=dmg;msg('击中变异兽 -'+dmg,700);
+ if(best.hp<=0){monsters.splice(monsters.indexOf(best),1);gainXp(20+best.lv*10);P.food++;msg('打倒变异兽！+食物，经验增加')}
+}
+function gainXp(n){P.xp+=n;while(P.xp>=P.lv*60){P.xp-=P.lv*60;P.lv++;P.maxhp+=20;P.hp=P.maxhp;msg('升级！Lv.'+P.lv+' 血量回满')}}
+function interact(){
+ if(stage===2&&dist(P,tower)<110){towerFixed=true;stage=3;document.getElementById('choice').style.display='flex';msg('信号塔修复成功！选一个结局：广播求救离开，或留下来建设（键盘1/2也可）',7000);autosave();return}
+ if(dist(P,tower)<110&&stage<2)msg('信号塔坏了：先集齐3零件并解开遗迹机关');
+ else msg('附近没有可互动的东西',1000);
+}
+function ending(n){if(over)return;over=true;document.getElementById('choice').style.display='none';
+ const e=document.getElementById('end');e.style.display='flex';
+ if(n===1){document.getElementById('endTitle').textContent='结局一：信号升起 🌅';
+  document.getElementById('endText').textContent='广播传遍废土，三天后救援车队抵达。你带着Lv.'+P.lv+'的本事，离开了小世界。通关！';}
+ else{document.getElementById('endTitle').textContent='结局二：新家园 🏡';
+  document.getElementById('endText').textContent='你把信号塔改成灯塔，流浪者陆续聚来。废土小世界，成了新家园。通关！';}
+ localStorage.removeItem('wasteland-save');
+}
+function save(silent){try{localStorage.setItem('wasteland-save',JSON.stringify({v:2,P,stage,puzzle,puzzleDone,towerFixed,dayT,
+ switches:switches.map(x=>x.on),items:items.map(i=>i.taken),monsters,savedAt:Date.now()}));if(!silent)msg('已存档，刷新不丢')}catch(e){if(!silent)msg('存档失败：浏览器存储不可用')}}
+function autosave(){if(!over)save(true)}
+function load(){const s=localStorage.getItem('wasteland-save');if(!s){msg('没有存档');return}
+ let d;try{d=JSON.parse(s)}catch(e){msg('存档损坏，已忽略');return}
+ Object.assign(P,d.P);stage=d.stage;puzzleDone=d.puzzleDone;towerFixed=d.towerFixed;dayT=d.dayT;
+ puzzle=d.puzzle||[];if(d.switches)d.switches.forEach((on,i)=>{if(switches[i])switches[i].on=on});
+ if(stage===3&&!over)document.getElementById('choice').style.display='flex';
+ d.items.forEach((t,i)=>{if(items[i])items[i].taken=t});
+ monsters.length=0;d.monsters.forEach(m=>monsters.push(m));msg('读档成功')}
+document.getElementById('saveBtn').onclick=()=>save(false);
+document.getElementById('loadBtn').onclick=load;
+// random events
+setInterval(()=>{if(over)return;const r=Math.random();
+ if(r<.3){P.food+=2;msg('随机事件：沙尘暴后捡到罐头，食物+2')}
+ else if(r<.55){monsters.push({x:P.x+260,y:P.y+200,hp:40,lv:P.lv,atkCd:0});msg('随机事件：变异兽群靠近！')}
+ else if(r<.8){P.hp=Math.min(P.maxhp,P.hp+25);msg('随机事件：找到干净水源，生命+25')}
+ else{P.scrap+=3;msg('随机事件：废墟里翻到废铁+3')}},45000);
+function target(){if(stage===0){const it=items.find(i=>i.type==='part'&&!i.taken);return it||tower}
+ if(stage===1)return ruin;return tower}
+function update(){if(over)return;frame++;
+ let dx=joy.x,dy=joy.y;
+ if(keys['a']||keys['arrowleft'])dx-=1;if(keys['d']||keys['arrowright'])dx+=1;
+ if(keys['w']||keys['arrowup'])dy-=1;if(keys['s']||keys['arrowdown'])dy+=1;
+ const d=Math.hypot(dx,dy);if(d>0){const m=Math.min(1,d);P.x+=dx/d*P.speed*m;P.y+=dy/d*P.speed*m}
+ P.x=Math.max(30,Math.min(W-30,P.x));P.y=Math.max(30,Math.min(H-30,P.y));
+ dayT=(dayT+0.00035)%1;
+ // pickups
+ for(const it of items){if(it.taken||dist(P,it)>42)continue;it.taken=true;
+  burst(it.x,it.y,it.type==='part'?'#ffd76a':'#9be15d');beep(it.type==='part'?880:660);
+  if(it.type==='food'){P.food++;P.hp=Math.min(P.maxhp,P.hp+15);floatText(it.x,it.y-24,'🍖 生命+15','#9be15d');msg('拾取食物，生命+15')}
+  if(it.type==='scrap'){P.scrap++;floatText(it.x,it.y-24,'🔩 废铁+1');msg('拾取废铁')}
+  if(it.type==='part'){P.parts++;floatText(it.x,it.y-28,'⚙️ 零件 '+P.parts+'/3');msg('信号塔零件 '+P.parts+'/3');
+   if(P.parts>=3&&stage===0){stage=1;msg('零件齐了！去中央遗迹解机关',4000)}autosave()}}
+ // puzzle switches
+ if(stage===1)for(const s of switches){if(!s.on&&dist(P,s)<46){
+   const expect=puzzle.length+1;
+   if(s.n===expect){s.on=true;puzzle.push(s.n);msg('机关'+s.n+'点亮（'+puzzle.length+'/3）');
+     if(puzzle.length===3){puzzleDone=true;stage=2;msg('机关解开！去右下角修信号塔',4000)}}
+   else{puzzle=[];switches.forEach(x=>x.on=false);msg('顺序错了！机关重置，按1→2→3来')}}}
+ // monsters AI
+ const night=dayT>0.72||dayT<0.22;
+ for(const m of monsters){const dd=dist(P,m);m.atkCd--;
+  if(dd<340&&dd>44){m.x+=(P.x-m.x)/dd*(night?1.7:1.15);m.y+=(P.y-m.y)/dd*(night?1.7:1.15)}
+  if(dd<=52&&m.atkCd<=0){m.atkCd=55;P.hp-=night?9:6;msg('被变异兽咬了！'+(night?'夜里更凶':''),900);
+   if(P.hp<=0){if(P.food>0){P.food--;P.hp=40;msg('吃掉食物勉强活下来！',3000)}
+    else{over=true;const e=document.getElementById('end');e.style.display='flex';
+     document.getElementById('endTitle').textContent='你倒在了废土…';
+     document.getElementById('endText').textContent='多搜食物、打怪升级再来。再来一局吧！';}}}}
+ cam.x=Math.max(0,Math.min(W-cv.width,P.x-cv.width/2));
+ cam.y=Math.max(0,Math.min(H-cv.height,P.y-cv.height/2));
+ document.getElementById('hp').textContent='❤'+Math.ceil(P.hp)+'/'+P.maxhp;
+ document.getElementById('lv').textContent='Lv.'+P.lv+' XP'+P.xp;
+ document.getElementById('res').textContent='🍖'+P.food+' 🔩'+P.scrap+' ⚙零件'+P.parts+'/3';
+ document.getElementById('time').textContent=night?'🌙夜晚':'☀白天';
+ document.getElementById('quest').textContent=quests[stage];
+}
+function draw(){ctx.clearRect(0,0,cv.width,cv.height);
+ // ground patches
+ ctx.fillStyle='#4a3f2c';ctx.fillRect(0,0,cv.width,cv.height);
+ ctx.fillStyle='#55482f';
+ for(let x=-((cam.x)%160);x<cv.width;x+=160)for(let y=-((cam.y)%160);y<cv.height;y+=160)
+  if(((x+cam.x)/160+(y+cam.y)/160)%2===0)ctx.fillRect(x,y,160,160);
+ const S=(x,y)=>[x-cam.x,y-cam.y];
+ for(const r of rocks){const[a,b]=S(r.x,r.y);if(a<-60||b<-60||a>cv.width+60||b>cv.height+60)continue;
+  ctx.fillStyle='#7a7268';ctx.beginPath();ctx.arc(a,b,r.r,0,7);ctx.fill()}
+ for(const t of trees){const[a,b]=S(t.x,t.y);if(a<-40||b<-40||a>cv.width+40||b>cv.height+40)continue;
+  ctx.strokeStyle=t.dead?'#5b4632':'#3f6b35';ctx.lineWidth=5;ctx.beginPath();
+  ctx.moveTo(a,b+14);ctx.lineTo(a,b-16);ctx.moveTo(a,b-6);ctx.lineTo(a-12,b-20);ctx.moveTo(a,b-8);ctx.lineTo(a+12,b-22);ctx.stroke()}
+ // ruin + switches
+ let[a,b]=S(ruin.x,ruin.y);ctx.fillStyle='#8a7a5c';ctx.fillRect(a-90,b-70,180,140);
+ ctx.fillStyle='#2a211a';ctx.font='bold 16px sans-serif';ctx.textAlign='center';ctx.fillText('中央遗迹',a,b-80);
+ for(const s of switches){const[x,y]=S(s.x,s.y);ctx.fillStyle=s.on?'#9be15d':'#c0392b';
+  ctx.beginPath();ctx.arc(x,y,22,0,7);ctx.fill();ctx.fillStyle='#fff';ctx.font='bold 18px sans-serif';ctx.fillText(s.n,x,y+6)}
+ // tower
+ [a,b]=S(tower.x,tower.y);ctx.strokeStyle='#ddd';ctx.lineWidth=6;ctx.beginPath();
+ ctx.moveTo(a-34,b+70);ctx.lineTo(a,b-110);ctx.lineTo(a+34,b+70);ctx.moveTo(a-24,b+20);ctx.lineTo(a+24,b+20);ctx.stroke();
+ ctx.fillStyle=towerFixed?'#9be15d':'#ff5252';ctx.beginPath();ctx.arc(a,b-118,10+Math.sin(frame/8)*3,0,7);ctx.fill();
+ ctx.fillStyle='#fff';ctx.font='bold 16px sans-serif';ctx.fillText('信号塔',a,b+94);
+ // items
+ for(const it of items){if(it.taken)continue;const[x,y]=S(it.x,it.y+Math.sin(frame/18+it.bob)*4);
+  if(x<-30||y<-30||x>cv.width+30||y>cv.height+30)continue;
+  ctx.font='24px sans-serif';ctx.fillText(it.type==='food'?'🍖':it.type==='scrap'?'🔩':'⚙️',x,y)}
+ // monsters
+ for(const m of monsters){const[x,y]=S(m.x,m.y);if(x<-40||y<-40||x>cv.width+40||y>cv.height+40)continue;
+  ctx.font='34px sans-serif';ctx.fillText('👹',x,y);
+  ctx.fillStyle='#000';ctx.fillRect(x-18,y-34,36,5);ctx.fillStyle='#ff5252';ctx.fillRect(x-18,y-34,36*Math.max(0,m.hp)/30,5)}
+ // player
+ const[px,py]=S(P.x,P.y);ctx.font='38px sans-serif';ctx.fillText('🧑‍🚀',px,py+8);
+ // quest arrow
+ const t=target(),ang=Math.atan2(t.y-P.y,t.x-P.x);
+ ctx.save();ctx.translate(px,py-46);ctx.rotate(ang);ctx.fillStyle='#ffd76a';
+ ctx.beginPath();ctx.moveTo(16,0);ctx.lineTo(-8,-8);ctx.lineTo(-8,8);ctx.closePath();ctx.fill();ctx.restore();
+ // smooth day-night gradient: dawn/dusk tint, gradual darkness
+ const sun=Math.sin((dayT-0.25)*Math.PI*2); // -1 night .. 1 noon
+ const dark=Math.max(0,Math.min(0.5,(0.25-sun)*0.55));
+ if(dark>0.01){ctx.fillStyle='rgba(8,10,40,'+dark.toFixed(3)+')';ctx.fillRect(0,0,cv.width,cv.height)}
+ const dusk=Math.max(0,1-Math.abs(sun)*3);
+ if(dusk>0.02){const dg=ctx.createLinearGradient(0,0,0,cv.height);
+  dg.addColorStop(0,'rgba(255,140,60,'+(dusk*0.20).toFixed(3)+')');dg.addColorStop(1,'rgba(120,40,90,'+(dusk*0.12).toFixed(3)+')');
+  ctx.fillStyle=dg;ctx.fillRect(0,0,cv.width,cv.height)}
+ if(dark>0.18){const g=ctx.createRadialGradient(px,py,30,px,py,220);g.addColorStop(0,'rgba(255,220,120,0.30)');g.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.fillStyle=g;ctx.fillRect(0,0,cv.width,cv.height)}
+ // pickup particles + floating text
+ for(let i=partsFx.length-1;i>=0;i--){const f=partsFx[i];f.x+=f.vx;f.y+=f.vy;f.vy+=0.08;if(--f.life<=0){partsFx.splice(i,1);continue}
+  const[x,y]=S(f.x,f.y);ctx.globalAlpha=Math.min(1,f.life/24);ctx.fillStyle=f.c;ctx.beginPath();ctx.arc(x,y,3.5,0,7);ctx.fill();ctx.globalAlpha=1}
+ ctx.font='bold 17px sans-serif';ctx.textAlign='center';
+ for(let i=floats.length-1;i>=0;i--){const f=floats[i];f.y-=0.7;if(--f.life<=0){floats.splice(i,1);continue}
+  const[x,y]=S(f.x,f.y);ctx.globalAlpha=Math.min(1,f.life/30);ctx.strokeStyle='rgba(0,0,0,.7)';ctx.lineWidth=3;
+  ctx.strokeText(f.t,x,y);ctx.fillStyle=f.c;ctx.fillText(f.t,x,y);ctx.globalAlpha=1}
+ drawMini();
+}
+function drawMini(){mctx.clearRect(0,0,140,140);mctx.fillStyle='rgba(40,32,22,.9)';mctx.fillRect(0,0,140,140);
+ const k=140/W;
+ mctx.fillStyle='#ffd76a';for(const it of items)if(!it.taken&&it.type==='part')mctx.fillRect(it.x*k-2,it.y*k-2,4,4);
+ mctx.fillStyle='#ff5252';mctx.fillRect(tower.x*k-3,tower.y*k-3,6,6);
+ mctx.fillStyle='#9be15d';mctx.fillRect(ruin.x*k-3,ruin.y*k-3,6,6);
+ mctx.fillStyle='#fff';mctx.beginPath();mctx.arc(P.x*k,P.y*k,4,0,7);mctx.fill();
+ mctx.fillStyle='#f3e5c8';mctx.font='10px sans-serif';mctx.textAlign='left';mctx.fillText('小地图',4,12)}
+if(localStorage.getItem('wasteland-save')){load();msg('已自动读档，进度恢复（刷新不丢）',3500)}
+setInterval(autosave,5000);addEventListener('beforeunload',autosave);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)autosave()});
+window.__game={P,items,monsters,switches,tower,save,load,update,interact,ending,get stage(){return stage},get over(){return over}};
+function loop(){update();draw();requestAnimationFrame(loop)}loop();
+</script></body></html>
